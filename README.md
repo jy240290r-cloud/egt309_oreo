@@ -5,14 +5,110 @@
 - Chia Jia Yi
 - Yanoria Jhino
 
-## Setup
-Install the required packages:
+## Who Wrote Which File
+
+| File | Author | Purpose |
+|---|---|---|
+| `eda.ipynb` | Cassandra Violette | Exploratory data analysis and cleaning decisions |
+| `src/config.py` | Chia Jia Yi | Loads `config.yaml`, applies command-line overrides, validates settings |
+| `src/data_ingestion.py` | Chia Jia Yi | Loads the CSV into SQLite and reads it back with SQL |
+| `src/preprocessing.py` | Chia Jia Yi | Cleaning and feature engineering transformers, stratified train/test split |
+| `src/models/base.py`, `src/models/__init__.py` | Chia Jia Yi | Shared model base class and model registry |
+| `src/models/logistic_regression.py` | Chia Jia Yi | Model 1: Logistic Regression |
+| `src/models/random_forest.py` | Cassandra Violette | Model 2: Random Forest |
+| `src/models/hist_gradient_boosting.py` | Yanoria Jhino | Model 3: Histogram Gradient Boosting |
+| `src/trainer.py` | Cassandra Violette | Hyperparameter search, threshold tuning, saving models |
+| `src/evaluation.py` | Cassandra Violette | Test-set metrics, feature importance, plots, model selection |
+| `src/main.py` | Cassandra Violette | Command-line entry point that runs the whole pipeline |
+| `Dockerfile`, `docker-compose.yml` | Yanoria Jhino | Docker development environment |
+
+## Project Structure
+
 ```
-pip install -r requirements.txt
+egt309_oreo/
+├── data/proj_machine_readings.csv   # raw dataset
+├── eda.ipynb                        # exploratory data analysis
+├── src/
+│   ├── config/config.yaml           # every path, threshold, seed and hyperparameter
+│   ├── config.py                    # config loader
+│   ├── data_ingestion.py            # CSV -> SQLite -> DataFrame
+│   ├── preprocessing.py             # cleaning, feature engineering, split
+│   ├── models/                      # one file per model, sharing base.py
+│   ├── trainer.py                   # tuning, threshold tuning, saving
+│   ├── evaluation.py                # metrics, importance, plots, selection
+│   └── main.py                      # runs the pipeline
+├── saved_model/                     # trained models and reports (generated, not committed)
+├── Dockerfile, docker-compose.yml   # Docker environment
+├── requirements.txt
+└── run.sh                           # runs the pipeline with the default config
 ```
 
-## EDA
-Open `eda.ipynb` in VS Code or Jupyter. Data is read from `data/proj_machine_readings.csv`.
+Do not add an `__init__.py` file inside `src/config/`. Python would then import that folder instead of `src/config.py`, and the pipeline would fail with an import error.
+
+## How to Run
+
+### Option 1: Docker (recommended)
+
+Install Docker Desktop and make sure it is running.
+
+Start the development environment (Jupyter Lab):
+```
+docker compose up --build
+```
+Open the `http://127.0.0.1:8888/lab?token=...` link printed in the terminal. The project folder is linked into the container, so changes are saved to your own files. Stop it with `Ctrl+C`, then `docker compose down`.
+
+Run the pipeline inside the container:
+```
+docker compose run --rm dev bash run.sh
+```
+
+### Option 2: Local Python
+
+```
+pip install -r requirements.txt
+bash run.sh
+```
+On Windows, run `bash run.sh` from Git Bash, not PowerShell. The project's VS Code settings open Git Bash as the default terminal.
+
+The Docker image uses Python 3.11, which is the version the project is tested with. Newer local Python versions may not work: on one Windows laptop with Python 3.15, Windows Smart App Control blocked a SciPy file that scikit-learn needs, and the run failed. Docker avoids this.
+
+### Useful options
+
+Extra arguments are passed on to `src/main.py`:
+
+| Command | What it does |
+|---|---|
+| `bash run.sh` | Full run: all three models with tuning |
+| `bash run.sh --no-tune` | Quick run with the config defaults, no hyperparameter search |
+| `bash run.sh --models random_forest` | Train only the listed models |
+| `bash run.sh --seed 7` | Use a different random seed |
+| `bash run.sh --rebuild-db` | Rebuild the SQLite database from the CSV |
+| `bash run.sh --feature-set all --no-tune` | Leakage demonstration only (includes the derived columns) |
+
+The same runs are available in VS Code under `Ctrl+Shift+P` → **Tasks: Run Task**.
+
+All other settings, such as thresholds, search spaces and the precision floor, are changed in `src/config/config.yaml`.
+
+### Outputs
+
+Each run writes to `saved_model/`:
+- `<model>.joblib`: the fitted pipeline with its tuned threshold, one file per model
+- `reports/metrics.csv`: test-set metrics for every model at the default and tuned thresholds
+- `reports/feature_importance.csv`: permutation and native feature importance
+- `reports/confusion_matrices.png` and `reports/pr_curves.png`
+- `reports/summary.txt`: settings, results and the selected model
+
+## Pipeline Overview
+
+1. **Ingestion** (`data_ingestion.py`): the CSV is written to a SQLite table once, then loaded with a SQL query.
+2. **Split** (`preprocessing.py`): identifiers and the leaky derived columns are dropped, then the data is split 80/20, stratified on `maintenance_required` so both sets keep the 80/20 class ratio.
+3. **Preprocessing**: all cleaning runs inside a scikit-learn `Pipeline`, so it is fitted on training data only, separately in every cross-validation fold:
+   - fix negative vibration with `abs()`
+   - impute missing temperature with the training median and add `temperature_missing`
+   - add the threshold flags `temp_over_90` and `vib_over_80`
+   - Logistic Regression also scales the features with `StandardScaler`
+4. **Training** (`trainer.py`): hyperparameter search, then decision-threshold tuning, on the training set only.
+5. **Evaluation** (`evaluation.py`): the test set is used once to score every model, compute feature importance, draw plots and select the best model.
 
 ## Summary of Key EDA Findings
 
@@ -79,18 +175,100 @@ These were compared using mutual information with the target (Section 7 of eda.i
 
 ## Choice of Metrics
 
-Because the data is 80 / 20 imbalanced, accuracy is not used. Predicting "no maintenance" for every reading already scores 80.3% while catching zero machines.
+Because the data is 80 / 20 imbalanced, accuracy is not used to judge the models. Predicting "no maintenance" for every reading already scores 80.3% while catching zero machines. Accuracy is still reported, for reference only. All other metrics are for class 1 (maintenance required).
 
-Recall (class 1) is our main metric.
+Recall
 It measures how many of the machines that really needed maintenance we caught. A missed machine (false negative) leads to unscheduled downtime, which is the main thing the company wants to prevent.
 
-Precision (class 1)
+Precision
 It measures how many of the alerts we raised were real. Too many false alarms waste the maintenance team's time and make them stop trusting the alerts.
 
-F1 (class 1)
-It balances recall and precision. It stops a model from scoring well by flagging every machine, which would give 100% recall but very poor precision.
+F2 (main selection metric)
+F2 combines recall and precision but counts recall twice as much as precision. This matches the problem: a missed maintenance case costs more than a false alarm. Unlike recall alone, it cannot be maximised by flagging every machine.
 
-ROC-AUC / PR-AUC
-These measure performance across all decision thresholds, so models can be compared before a final threshold is chosen.
+F1
+It weighs recall and precision equally. It is used as the hyperparameter search objective and reported alongside F2.
 
-We focus on recall because, for this problem, a missed maintenance case costs more than a false alarm. F1 is reported alongside it so that recall is not achieved by simply flagging everything.
+PR-AUC and ROC-AUC
+These measure performance across all decision thresholds, so models can be compared independently of the threshold chosen. PR-AUC is more informative than ROC-AUC on imbalanced data, so it is used as the tie-breaker when models score almost the same F2.
+
+## Choice of Models
+
+We trained three models that work in different ways, from a simple linear baseline to two tree ensembles. All three use `class_weight="balanced"`, which gives more weight to the rarer "maintenance required" class, so the models do not simply favour the 80% majority.
+
+### 1. Logistic Regression (baseline)
+- Simple, fast and interpretable: each feature gets one coefficient that shows how much it pushes the prediction.
+- A linear model cannot learn a sudden jump on its own, which is why the `temp_over_90` and `vib_over_80` flags were engineered (see Feature Engineering).
+- Features are standardised first, because the coefficients and the regularisation depend on feature scale.
+- Both the regularisation strength `C` and the L1/L2 mix `l1_ratio` are tuned. The EDA found that humidity, pressure and energy consumption carry no signal. An L1-leaning penalty can shrink their coefficients close to zero, which acts as automatic feature selection. The `saga` solver is used because it is the only one that supports every `l1_ratio`.
+
+### 2. Random Forest
+- Built from decision trees, which split on "value > cut-off" rules. This is exactly the threshold behaviour of temperature and vibration found in the EDA, so the forest can learn it directly.
+- Trees are robust to outliers. This matters because the extreme temperature readings are kept on purpose: they are the overheating cases.
+- Averaging many trees reduces the overfitting a single decision tree tends to have.
+- No scaling is needed, because tree splits do not depend on feature scale.
+
+### 3. Histogram Gradient Boosting
+- Also tree-based, so it can learn the same thresholds as the random forest.
+- Boosting builds trees one after another, each one focusing on the readings the previous trees got wrong. A random forest builds its trees independently. Comparing the two shows whether this sequential correction helps on our data.
+- The "histogram" version groups each feature's values into bins before splitting, so it trains quickly on 100,000 rows.
+- It has no built-in feature importance, so permutation importance is used for it (see Evaluation).
+
+## Hyperparameter Tuning
+
+All tuning uses the training set only. The test set is not touched until evaluation.
+
+Hyperparameter search
+- `RandomizedSearchCV` with 5-fold `StratifiedKFold` cross-validation, scored on F1.
+- Randomised search was chosen over grid search because it tries a fixed number of random combinations (20 per model), which is much faster on 80,000 training rows while still covering the whole search space. When a search space has fewer than 20 combinations, all of them are tried.
+- Stratified folds keep the 80/20 class ratio in every fold, so no fold has too few maintenance cases to score fairly.
+- The search spaces are set in `src/config/config.yaml`:
+
+| Model | Hyperparameters searched |
+|---|---|
+| Logistic Regression | `C`, `l1_ratio` |
+| Random Forest | `n_estimators`, `max_depth`, `min_samples_leaf`, `max_features` |
+| Histogram Gradient Boosting | `learning_rate`, `max_iter`, `max_leaf_nodes`, `max_depth`, `min_samples_leaf`, `l2_regularization` |
+
+Decision-threshold tuning
+- A classifier outputs a probability, and by default a reading is flagged when the probability is at least 0.5. That default is not necessarily the best cut-off for an imbalanced problem.
+- After the search, each model's threshold is tuned on out-of-fold probabilities: every training row is scored by a model that did not see it, so the threshold is not chosen on over-confident predictions.
+- Thresholds from 0.05 to 0.95 are tried, and the one with the highest F2 is kept.
+- Any threshold with precision below 0.8 (`threshold.min_precision`) is rejected. Without this floor, the search lowered the threshold until the model flagged about 60% of all readings, which would not be a usable alert system.
+
+Model selection
+- The model with the highest test-set F2 at its tuned threshold is selected.
+- Models within 0.005 F2 of each other are treated as tied and ranked by PR-AUC, then by shorter training time.
+
+## Results
+
+Results on the 20,000-row test set (3,939 maintenance cases), from a full run with tuning on 29 Nov 2026, seed 42, inside Docker. Each model is shown at its tuned threshold.
+
+| Model | Threshold | Recall | Precision | F1 | F2 | PR-AUC | ROC-AUC | Training time |
+|---|---|---|---|---|---|---|---|---|
+| Logistic Regression | 0.47 | 0.412 | 0.875 | 0.560 | 0.461 | 0.610 | 0.720 | 65 s |
+| **Random Forest (selected)** | 0.46 | 0.408 | 0.928 | 0.567 | 0.459 | 0.611 | 0.724 | 381 s |
+| Histogram Gradient Boosting | 0.48 | 0.400 | 1.000 | 0.571 | 0.454 | 0.553 | 0.720 | 61 s |
+
+Confusion matrices at the tuned thresholds:
+
+| Model | Caught (TP) | Missed (FN) | False alarms (FP) | Correctly not flagged (TN) |
+|---|---|---|---|---|
+| Logistic Regression | 1,624 | 2,315 | 233 | 15,828 |
+| Random Forest | 1,607 | 2,332 | 125 | 15,936 |
+| Histogram Gradient Boosting | 1,575 | 2,364 | 0 | 16,061 |
+
+### Why Random Forest was selected
+
+Logistic Regression has the highest F2 (0.4610), but Random Forest is within the 0.005 tie tolerance (0.4595). The two are treated as tied, and the tie is broken by PR-AUC, where Random Forest is slightly higher (0.611 against 0.610). Histogram Gradient Boosting (0.4544) is outside the tolerance.
+
+The differences between the three models are very small. Random Forest raises about half as many false alarms as Logistic Regression (125 against 233) while catching almost as many cases (1,607 against 1,624), which suits an alert system that the maintenance team needs to trust. Its drawback is training time: about six times slower than the other two models.
+
+### Key observations
+
+- **All three models catch about 40% of maintenance cases, with high precision.** This matches the EDA (finding 8): only about 41–45% of maintenance cases are visible in the sensor readings, as overheating above 90 °C or vibration above 80 mm/s. The remaining cases are machines that had already failed or had low remaining life, which the sensors cannot show at that moment. This is a limit of the data, not of the models.
+- **The models learned the two EDA rules.** At the default 0.5 threshold, Logistic Regression and Histogram Gradient Boosting give identical predictions: 1,575 cases caught and 0 false alarms. These 1,575 cases are the readings above the temperature or vibration threshold. Tuning the threshold slightly lower lets Logistic Regression and Random Forest catch a few more cases, at the cost of some false alarms.
+- **A simple model is nearly as good as the tree ensembles.** The signal in the sensors is essentially two thresholds. Once those are given to Logistic Regression as the engineered flags, a more complex model has little extra to learn.
+- **Temperature and vibration are the only important features.** Permutation importance (`reports/feature_importance.csv`) is about 0.3 for temperature and about 0.1 for vibration, and about zero for humidity, pressure and energy consumption, as the EDA predicted. Logistic Regression gives its two largest coefficients to `temp_over_90` and `vib_over_80`, while the L1 penalty shrinks the uninformative sensors close to zero.
+- **Accuracy is misleading here.** The models reach 87–88% accuracy, only 7–8 points above the 80% a model would get by never predicting maintenance.
+- **The precision floor matters.** Earlier runs used a 0.25 floor, which pushed recall up to about 0.76 but flagged about 61% of all readings. Raising it to 0.8 keeps the alerts trustworthy.
