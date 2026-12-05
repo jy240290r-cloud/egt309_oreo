@@ -1,0 +1,66 @@
+# Hermes Agent settings for working on this repo (EGT309, Group Oreo).
+#
+# This is a REFERENCE, not a file Hermes reads from the repo. Hermes keeps its
+# settings in your user folder:
+#   Windows (native):  %LOCALAPPDATA%\hermes\config.yaml
+#   Linux / macOS / WSL2:  ~/.hermes/config.yaml
+# Copy the sections you need into that file (keep any other settings it has),
+# or set the model interactively with `hermes model`. See agent/README.md.
+#
+# Never put an API key in this file or anywhere in the repo. Hermes stores keys
+# in its own .env (run `hermes setup`), which is outside the project.
+
+# -----------------------------------------------------------------------------
+# MODEL: pick ONE of option A (hosted, default) or option B (local).
+# -----------------------------------------------------------------------------
+
+# Option A (default): hosted model through OpenRouter.
+# Small install, strong at reading and debugging code, works on any laptop.
+# Needs an OpenRouter API key (OPENROUTER_API_KEY, entered via `hermes setup`).
+# ":free" models cost nothing but are rate-limited, and OpenRouter can remove
+# them at any time (qwen/qwen3-coder:free was removed). Check current names
+# with `hermes model`.
+model:
+  provider: "openrouter"
+  default: "nvidia/nemotron-3-ultra-550b-a55b:free"
+  base_url: "https://openrouter.ai/api/v1"
+
+# Option B: local model through Ollama (free, offline, slower, weaker).
+# Comment out option A above and uncomment this block. First build the model
+# with agent/ollama/Modelfile (see agent/README.md); it sets a 64K context,
+# which Hermes needs for agentic work.
+#
+# model:
+#   provider: "custom"
+#   default: "egt309-coder"
+#   base_url: "http://localhost:11434/v1"
+#
+# providers:
+#   ollama:
+#     base_url: "http://localhost:11434/v1"
+
+# Switch models during a chat without editing this file:
+#   /model nvidia/nemotron-3-ultra-550b-a55b:free --provider openrouter
+#   /model egt309-coder --provider ollama
+# Add --global to make the switch permanent.
+
+# -----------------------------------------------------------------------------
+# SAFETY: ask before running any risky shell command.
+# -----------------------------------------------------------------------------
+# Set it with:  hermes config set approvals.mode manual
+approvals:
+  mode: "manual"   # always prompt for dangerous commands (default is "smart")
+  timeout: 300     # seconds before an unanswered prompt is denied
+
+# -----------------------------------------------------------------------------
+# OPTIONAL: run the agent's commands inside the project's Docker image, so the
+# agent tests code in the same environment as everyone else and cannot touch
+# files outside the project. Build the image once with `docker compose build`
+# (it is named egt309_oreo-dev), start Hermes from the project root, then
+# uncomment this block. Default ("local") runs commands directly on your PC.
+# -----------------------------------------------------------------------------
+# terminal:
+#   backend: "docker"
+#   docker_image: "egt309_oreo-dev"
+#   docker_mount_cwd_to_workspace: true   # project folder -> /workspace in the container
+#   timeout: 600                          # allow time for a --no-tune pipeline run

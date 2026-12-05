@@ -272,3 +272,11 @@ The differences between the three models are very small. Random Forest raises ab
 - **Temperature and vibration are the only important features.** Permutation importance (`reports/feature_importance.csv`) is about 0.3 for temperature and about 0.1 for vibration, and about zero for humidity, pressure and energy consumption, as the EDA predicted. Logistic Regression gives its two largest coefficients to `temp_over_90` and `vib_over_80`, while the L1 penalty shrinks the uninformative sensors close to zero.
 - **Accuracy is misleading here.** The models reach 87–88% accuracy, only 7–8 points above the 80% a model would get by never predicting maintenance.
 - **The precision floor matters.** Earlier runs used a 0.25 floor, which pushed recall up to about 0.76 but flagged about 61% of all readings. Raising it to 0.8 keeps the alerts trustworthy.
+
+## Coding Helper Agent (Hermes)
+
+The repo is set up for Hermes Agent as a coding and debugging helper. Hermes reads
+`AGENTS.md` for project context and provides two project skills: `/debug-pipeline`
+and `/add-model`. Default model: `nvidia/nemotron-3-ultra-550b-a55b:free` via
+OpenRouter (each user needs their own free key), with a local Ollama option.
+Setup and usage: see `agent/README.md`.
