@@ -1,0 +1,18 @@
+# Local coding model for Hermes Agent (option B in agent/hermes-config.example.yaml).
+#
+# Build once, from the project root:
+#   ollama pull qwen3:8b
+#   ollama create egt309-coder -f agent/ollama/Modelfile
+#
+# qwen3:8b supports tool calling (needed to read files and run commands) and
+# fits laptop memory (~5 GB weights). Ollama's default context is only 2,048
+# tokens; Hermes needs at least 64K for agentic work, so it is raised here.
+# A 64K context needs several extra GB of RAM: 16 GB total is the practical
+# minimum. On a laptop without a GPU expect slow replies (tens of seconds).
+#
+# With a 16-24 GB GPU, a stronger model debugs much better: change FROM to
+# gpt-oss:20b (16 GB) or qwen3-coder:30b (24 GB).
+
+FROM qwen3:8b
+PARAMETER num_ctx 65536
+PARAMETER temperature 0.2
