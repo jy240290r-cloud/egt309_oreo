@@ -1,7 +1,25 @@
 services:
+  # Development environment: Jupyter Lab with the project folder linked in.
+  #   docker compose up --build
   dev:
-    build: .
+    build:
+      context: .
+      target: dev
     ports:
       - "8888:8888"
     volumes:
       - .:/app
+
+  # Pipeline: runs data ingestion -> preprocessing -> training -> evaluation.
+  # The code is baked into the image. Only saved_model/ is linked to your folder,
+  # so the trained models and reports appear on your computer.
+  #   docker compose run --rm --build pipeline
+  # `profiles` keeps this out of a plain `docker compose up`.
+  pipeline:
+    build:
+      context: .
+      target: pipeline
+    profiles:
+      - pipeline
+    volumes:
+      - ./saved_model:/app/saved_model

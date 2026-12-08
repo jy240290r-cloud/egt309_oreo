@@ -20,7 +20,7 @@
 | `src/trainer.py` | Cassandra Violette | Hyperparameter search, threshold tuning, saving models |
 | `src/evaluation.py` | Cassandra Violette | Test-set metrics, feature importance, plots, model selection |
 | `src/main.py` | Cassandra Violette | Command-line entry point that runs the whole pipeline |
-| `Dockerfile`, `docker-compose.yml` | Yanoria Jhino | Docker development environment |
+| `Dockerfile`, `docker-compose.yml`, `.dockerignore` | Yanoria Jhino | Docker images for the development environment (Jupyter) and for running the pipeline |
 
 ## Project Structure
 
@@ -38,7 +38,9 @@ egt309_oreo/
 │   ├── evaluation.py                # metrics, importance, plots, selection
 │   └── main.py                      # runs the pipeline
 ├── saved_model/                     # trained models and reports (generated, not committed)
-├── Dockerfile, docker-compose.yml   # Docker environment
+├── Dockerfile                       # two images: dev (Jupyter) and pipeline
+├── docker-compose.yml               # services: dev, pipeline
+├── .dockerignore                    # files kept out of the pipeline image
 ├── requirements.txt
 └── run.sh                           # runs the pipeline with the default config
 ```
@@ -49,18 +51,24 @@ Do not add an `__init__.py` file inside `src/config/`. Python would then import 
 
 ### Option 1: Docker (recommended)
 
-Install Docker Desktop and make sure it is running.
+Install Docker Desktop and make sure it is running. The `Dockerfile` builds two images from the same Python 3.11 base, so development and the pipeline use identical libraries:
 
-Start the development environment (Jupyter Lab):
-```
-docker compose up --build
-```
-Open the `http://127.0.0.1:8888/lab?token=...` link printed in the terminal. The project folder is linked into the container, so changes are saved to your own files. Stop it with `Ctrl+C`, then `docker compose down`.
+| Service | Purpose | Command |
+|---|---|---|
+| `dev` | Development environment: Jupyter Lab, with the project folder linked in | `docker compose up --build` |
+| `pipeline` | Runs the whole pipeline: ingestion, preprocessing, training, evaluation | `docker compose run --rm --build pipeline` |
 
-Run the pipeline inside the container:
+**Development environment.** Run `docker compose up --build`, then open the `http://127.0.0.1:8888/lab?token=...` link printed in the terminal. The project folder is linked into the container, so changes are saved to your own files. Stop it with `Ctrl+C`, then `docker compose down`.
+
+**Running the pipeline.** Run:
 ```
-docker compose run --rm dev bash run.sh
+docker compose run --rm --build pipeline
 ```
+The code is copied into the image, so the run does not depend on anything installed on your computer. Only `saved_model/` is linked to your folder, so the trained models (`*.joblib`) and the `reports/` folder appear there when the run finishes. A full run with tuning takes a long time, mostly for Random Forest. Extra arguments go to `run.sh`, for example a quick check without tuning:
+```
+docker compose run --rm --build pipeline --no-tune
+```
+See "Useful options" below for all arguments.
 
 ### Option 2: Local Python
 
@@ -70,7 +78,7 @@ bash run.sh
 ```
 On Windows, run `bash run.sh` from Git Bash, not PowerShell. The project's VS Code settings open Git Bash as the default terminal.
 
-The Docker image uses Python 3.11, which is the version the project is tested with. Newer local Python versions may not work: on one Windows laptop with Python 3.15, Windows Smart App Control blocked a SciPy file that scikit-learn needs, and the run failed. Docker avoids this.
+The Docker images use Python 3.11, which is the version the project is tested with. Newer local Python versions may not work: on one Windows laptop with Python 3.15, Windows Smart App Control blocked a SciPy file that scikit-learn needs, and the run failed. Docker avoids this.
 
 ### Useful options
 
