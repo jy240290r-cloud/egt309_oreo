@@ -61,7 +61,8 @@ def compute_metrics(y_true: np.ndarray, y_prob: np.ndarray, threshold: float) ->
         threshold: Probability at or above which a row is predicted as 1.
 
     Returns:
-        Dict with ``recall, precision, f1, f2, pr_auc, roc_auc, accuracy, tn, fp, fn, tp``.
+        Dict with ``recall, precision, f1, f2, pr_auc, roc_auc, accuracy, alert_rate,
+        tn, fp, fn, tp``. ``alert_rate`` is the share of all rows flagged as maintenance.
     """
     y_true = np.asarray(y_true)
     y_pred = (np.asarray(y_prob) >= threshold).astype(int)
@@ -74,6 +75,7 @@ def compute_metrics(y_true: np.ndarray, y_prob: np.ndarray, threshold: float) ->
         "pr_auc": average_precision_score(y_true, y_prob),
         "roc_auc": roc_auc_score(y_true, y_prob),
         "accuracy": accuracy_score(y_true, y_pred),
+        "alert_rate": float(y_pred.mean()),
         "tn": int(tn),
         "fp": int(fp),
         "fn": int(fn),
@@ -137,6 +139,8 @@ class ModelEvaluator:
         Returns:
             One row per (model, threshold type) with the ``compute_metrics`` columns
             plus ``model``, ``threshold_type``, ``threshold``, ``cv_score`` and ``train_seconds``.
+            A final ``always_no_maintenance`` row (``threshold_type == "baseline"``) is added
+            as a reference: it flags nothing. It is never a candidate in ``select_best``.
         """
         default_threshold = float(self.cfg["threshold"]["default"])
         rows = []
@@ -157,6 +161,15 @@ class ModelEvaluator:
                     name, threshold_type, threshold, metrics["recall"], metrics["precision"],
                     metrics["f1"], metrics["f2"], metrics["pr_auc"],
                 )
+        # Reference row: a model that never raises an alert. Its ~80% accuracy shows
+        # why accuracy alone cannot judge the alert system.
+        no_alerts = compute_metrics(y_test, np.zeros(len(y_test)), threshold=0.5)
+        rows.append({
+            "model": "always_no_maintenance", "threshold_type": "baseline", "threshold": 0.5,
+            **no_alerts, "cv_score": np.nan, "train_seconds": 0.0,
+        })
+        logger.info("%-22s %-7s accuracy=%.3f (flags nothing)", "always_no_maintenance", "baseline",
+                    no_alerts["accuracy"])
         self.results = pd.DataFrame(rows)
         return self.results
 
@@ -282,6 +295,35 @@ class ModelEvaluator:
         fig.tight_layout()
         return self._save_figure(fig, directory, "pr_curves.png")
 
+    def plot_feature_importance(self, directory: str | Path) -> Path | None:
+        """Plot permutation importance per model as horizontal bars with spread, and save it.
+
+        Bars show the average drop in the scorer when one input column is shuffled;
+        error bars show the spread over ``evaluation.permutation_repeats`` repeats.
+
+        Args:
+            directory: Folder to write the PNG to.
+
+        Returns:
+            Path of the saved figure, or None if ``feature_importance`` has not run.
+        """
+        if self.importances is None:
+            return None
+        perm = self.importances[self.importances["kind"] == "permutation"]
+        names = list(dict.fromkeys(perm["model"]))
+        scorer = self.cfg["evaluation"]["permutation_scoring"]
+        fig, axes = plt.subplots(1, len(names), figsize=(4.8 * len(names), 4), squeeze=False, sharey=True)
+        for ax, colour, name in zip(axes[0], MODEL_COLOURS, names):
+            rows = perm[perm["model"] == name].sort_values("importance")
+            ax.barh(rows["feature"], rows["importance"], xerr=rows["std"], color=colour,
+                    ecolor="#555555", capsize=3)
+            ax.axvline(0, color="#777777", lw=1)
+            ax.set(title=name, xlabel=f"Drop in {scorer} when shuffled")
+            ax.grid(axis="x", alpha=0.3)
+        fig.suptitle("Permutation importance on the test set")
+        fig.tight_layout()
+        return self._save_figure(fig, directory, "feature_importance.png")
+
     def select_best(self, results: pd.DataFrame) -> str:
         """Pick the best model from the tuned-threshold rows of ``results``.
 
@@ -348,6 +390,10 @@ class ModelEvaluator:
             self.importances.round(4).to_csv(importance_path, index=False)
             written.append(importance_path)
 
+        importance_plot = self.plot_feature_importance(directory)
+        if importance_plot is not None:
+            written.append(importance_plot)
+
         summary_path = directory / "summary.txt"
         summary_path.write_text(self._summary_text(), encoding="utf-8")
         written.append(summary_path)
@@ -384,8 +430,10 @@ class ModelEvaluator:
         Returns:
             Multi-line summary of settings, tuned-threshold results and the selected model.
         """
-        columns = ["model", "threshold", "recall", "precision", "f1", "f2", "pr_auc", "roc_auc", "train_seconds"]
+        columns = ["model", "threshold", "recall", "precision", "f1", "f2", "pr_auc", "roc_auc",
+                   "alert_rate", "train_seconds"]
         tuned = self.results[self.results["threshold_type"] == "tuned"][columns]
+        baseline = self.results[self.results["threshold_type"] == "baseline"]
         lines = [
             "EGT309 Predictive Maintenance - evaluation summary",
             "=" * 52,
@@ -398,6 +446,13 @@ class ModelEvaluator:
             "Test-set results at each model's tuned threshold (class 1 = maintenance required):",
             tuned.round(3).to_string(index=False),
         ]
+        if not baseline.empty:
+            row = baseline.iloc[0]
+            lines += [
+                "",
+                f"Reference: {row['model']} flags nothing. Accuracy = {row['accuracy']:.3f}, "
+                f"recall = {row['recall']:.3f}, so accuracy alone cannot judge the alert system.",
+            ]
         if self.figures:
             lines += ["", "Plots:", *[f"  {path.name}" for path in self.figures]]
         return "\n".join(lines) + "\n"

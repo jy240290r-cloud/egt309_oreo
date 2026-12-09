@@ -18,7 +18,7 @@
 | `src/models/random_forest.py` | Cassandra Violette | Model 2: Random Forest |
 | `src/models/hist_gradient_boosting.py` | Yanoria Jhino | Model 3: Histogram Gradient Boosting |
 | `src/trainer.py` | Cassandra Violette | Hyperparameter search, threshold tuning, saving models |
-| `src/evaluation.py` | Cassandra Violette | Test-set metrics, feature importance, plots, model selection |
+| `src/evaluation.py` | Cassandra Violette (original); Yanoria Jhino (alert rate, baseline row, importance chart) | Test-set metrics, feature importance, plots, model selection |
 | `src/main.py` | Cassandra Violette | Command-line entry point that runs the whole pipeline |
 | `Dockerfile`, `docker-compose.yml`, `.dockerignore` | Yanoria Jhino | Docker images for the development environment (Jupyter) and for running the pipeline |
 
@@ -101,9 +101,9 @@ All other settings, such as thresholds, search spaces and the precision floor, a
 
 Each run writes to `saved_model/`:
 - `<model>.joblib`: the fitted pipeline with its tuned threshold, one file per model
-- `reports/metrics.csv`: test-set metrics for every model at the default and tuned thresholds
+- `reports/metrics.csv`: test-set metrics for every model at the default and tuned thresholds, including `alert_rate` (the share of all readings flagged). The last row, `always_no_maintenance`, is a reference baseline that never raises an alert; it is not a candidate for selection
 - `reports/feature_importance.csv`: permutation and native feature importance
-- `reports/confusion_matrices.png` and `reports/pr_curves.png`
+- `reports/confusion_matrices.png`, `reports/pr_curves.png` and `reports/feature_importance.png` (permutation importance per model, with error bars)
 - `reports/summary.txt`: settings, results and the selected model
 
 ## Pipeline Overview
@@ -297,7 +297,9 @@ The alerts fall into two groups:
 - **The threshold group is caught perfectly.** All 1,575 test cases with temperature above 90 °C or vibration above 80 mm/s are caught with no false alarms.
 - **The missing-temperature group is a sensible extra rule.** A machine whose temperature sensor gave no reading might be overheating, so the 0.45 floor flags it. About one in six of these readings needs maintenance, which costs about five inspections for each extra machine caught.
 - **Temperature and vibration are the only important features.** Permutation importance is about 0.3 for temperature, about 0.1 for vibration and about zero for humidity, pressure and energy consumption, as the EDA predicted.
-- **Accuracy is misleading.** Accuracy alone would rank the high-precision, low-recall setting best, even though it misses most failures.
+- **Accuracy is misleading.** The reference baseline `always_no_maintenance`, which never raises an alert, scores 80.3% accuracy with 0% recall. The models reach only 87–88% accuracy, and accuracy alone would rank the high-precision, low-recall setting best, even though it misses most failures.
+- **The cost of the trade-off is visible.** `alert_rate` in `metrics.csv` shows the share of readings flagged: about 22% for all three models at the 0.45 floor, against 19.7% of readings that truly need maintenance.
+- **The importance chart confirms the EDA.** `reports/feature_importance.png` shows temperature and vibration as the only features whose shuffling lowers the score, and humidity, pressure and energy consumption at zero.
 
 ## Why Recall Is Limited: Maintenance Cases with Normal Sensor Readings
 
