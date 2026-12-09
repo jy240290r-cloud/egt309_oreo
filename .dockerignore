@@ -1,0 +1,15 @@
+# Keep the build context small and the image free of local or generated files.
+.git
+.venv
+.vscode
+.hermes
+agent
+AGENTS.md
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+# Generated at run time inside the container
+*.db
+*.sqlite
+saved_model/*.joblib
+saved_model/reports/
