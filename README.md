@@ -183,44 +183,52 @@ These were compared using mutual information with the target (Section 7 of eda.i
 
 ## Choice of Metrics
 
-Because the data is 80 / 20 imbalanced, accuracy is not used to judge the models. Predicting "no maintenance" for every reading already scores 80.3% while catching zero machines. Accuracy is still reported, for reference only. All other metrics are for class 1 (maintenance required).
+The metrics follow from two facts about the data and one fact about the problem.
 
-Recall
-It measures how many of the machines that really needed maintenance we caught. A missed machine (false negative) leads to unscheduled downtime, which is the main thing the company wants to prevent.
+- **The classes are imbalanced (EDA finding 1).** 19.7% of readings need maintenance. A model that never raises an alert is already 80.3% accurate while catching no machines, so accuracy is reported for reference only and is never used to choose a model. All other metrics are for class 1 (maintenance required).
+- **A missed machine costs more than a false alarm.** The problem statement asks for an alert system that minimises unscheduled downtime. A missed machine (false negative) can break down during a production run. A false alarm (false positive) costs one inspection.
+- **The sensors cannot see every maintenance case (see "Why Recall Is Limited").** So the metric must not reward a model for flagging everything just to raise recall.
 
-Precision
-It measures how many of the alerts we raised were real. Too many false alarms waste the maintenance team's time and make them stop trusting the alerts.
+| Metric | What it measures | How we use it |
+|---|---|---|
+| Recall | Share of machines needing maintenance that we caught | Most important single number, because misses cause downtime |
+| Precision | Share of alerts that were real | Kept above a floor of 0.45, so the maintenance team can trust the alerts |
+| F2 | Combines recall and precision, counting recall twice as much | Picks each model's decision threshold and selects the best model |
+| F1 | Weighs recall and precision equally | Hyperparameter search objective; reported for reference |
+| PR-AUC | Precision and recall across all thresholds | Tie-breaker between models; more informative than ROC-AUC on imbalanced data |
+| ROC-AUC | Ranking quality across all thresholds | Reported for reference |
 
-F2 (main selection metric)
-F2 combines recall and precision but counts recall twice as much as precision. This matches the problem: a missed maintenance case costs more than a false alarm. Unlike recall alone, it cannot be maximised by flagging every machine.
-
-F1
-It weighs recall and precision equally. It is used as the hyperparameter search objective and reported alongside F2.
-
-PR-AUC and ROC-AUC
-These measure performance across all decision thresholds, so models can be compared independently of the threshold chosen. PR-AUC is more informative than ROC-AUC on imbalanced data, so it is used as the tie-breaker when models score almost the same F2.
+F2 alone is not enough. Flagging every reading gives recall 1.0 and F2 of about 0.55, which is higher than any useful model. The precision floor (`threshold.min_precision: 0.45`) rejects those thresholds.
 
 ## Choice of Models
 
-We trained three models that work in different ways, from a simple linear baseline to two tree ensembles. All three use `class_weight="balanced"`, which gives more weight to the rarer "maintenance required" class, so the models do not simply favour the 80% majority.
+The choice of models comes from what the EDA found about the data:
+
+- **The signal is two sharp thresholds (finding 5).** The maintenance rate jumps from about 14% to 100% when temperature goes above 90 °C, and from about 18% to 100% when vibration goes above 80 mm/s.
+- **Three sensors carry no signal (finding 6).** Humidity, pressure and energy consumption have a flat maintenance rate across their whole range.
+- **Temperature has 14% missing values and extreme outliers (findings 2 and 4).** The outliers are the overheating cases, so they are kept.
+- **The classes are imbalanced (finding 1).**
+
+We trained three models that handle these properties in different ways, from a simple, explainable baseline to two tree ensembles. Comparing them tests whether a more complex model finds signal that a simple one cannot. All three use `class_weight="balanced"`, which gives the 20% maintenance class the same total weight as the 80% majority, so the models do not simply predict "no maintenance".
 
 ### 1. Logistic Regression (baseline)
-- Simple, fast and interpretable: each feature gets one coefficient that shows how much it pushes the prediction.
-- A linear model cannot learn a sudden jump on its own, which is why the `temp_over_90` and `vib_over_80` flags were engineered (see Feature Engineering).
-- Features are standardised first, because the coefficients and the regularisation depend on feature scale.
-- Both the regularisation strength `C` and the L1/L2 mix `l1_ratio` are tuned. The EDA found that humidity, pressure and energy consumption carry no signal. An L1-leaning penalty can shrink their coefficients close to zero, which acts as automatic feature selection. The `saga` solver is used because it is the only one that supports every `l1_ratio`.
+- **Why it suits the data:** once the EDA thresholds are given to it as the engineered flags `temp_over_90` and `vib_over_80`, the problem becomes almost linear, so a linear model should be enough. A linear model cannot learn a sudden jump from raw temperature by itself, which is why those flags were engineered.
+- **Handles the useless sensors:** the L1/L2 penalty is tuned (`l1_ratio`). An L1-leaning penalty shrinks the coefficients of humidity, pressure and energy consumption towards zero, so the model ignores them, matching finding 6.
+- **Explainable:** each feature has one coefficient. The two largest belong to `temp_over_90` and `vib_over_80`, which confirms the model learned the EDA rules.
+- Features are standardised first, because the penalty depends on feature scale.
 
 ### 2. Random Forest
-- Built from decision trees, which split on "value > cut-off" rules. This is exactly the threshold behaviour of temperature and vibration found in the EDA, so the forest can learn it directly.
-- Trees are robust to outliers. This matters because the extreme temperature readings are kept on purpose: they are the overheating cases.
-- Averaging many trees reduces the overfitting a single decision tree tends to have.
-- No scaling is needed, because tree splits do not depend on feature scale.
+- **Why it suits the data:** decision trees split on "value > cut-off" rules, which is exactly the threshold behaviour in finding 5. The forest can find the 90 °C and 80 mm/s cut-offs from the raw readings without the engineered flags.
+- **Robust to the outliers we kept:** a split depends only on which side of the cut-off a reading falls, so extreme temperatures do not distort the model the way they would distort a linear fit.
+- **Checks for hidden interactions:** if combinations of sensors mattered (for example high temperature together with high humidity), a forest could find them where Logistic Regression could not.
+- Averaging many trees reduces the overfitting of a single tree. No scaling is needed.
 
 ### 3. Histogram Gradient Boosting
-- Also tree-based, so it can learn the same thresholds as the random forest.
-- Boosting builds trees one after another, each one focusing on the readings the previous trees got wrong. A random forest builds its trees independently. Comparing the two shows whether this sequential correction helps on our data.
-- The "histogram" version groups each feature's values into bins before splitting, so it trains quickly on 100,000 rows.
-- It has no built-in feature importance, so permutation importance is used for it (see Evaluation).
+- **Why it suits the data:** also tree-based, so it learns the same thresholds as the forest. It builds trees one after another, each correcting the readings the previous trees got wrong, which often finds weak patterns that a forest misses. It is the strongest test of whether there is any signal beyond the two thresholds.
+- **Fast on 100,000 rows:** it groups each feature into bins before splitting, so it trains in a fraction of the forest's time.
+- It has no built-in feature importance, so permutation importance is used for it.
+
+**What the comparison showed:** all three models ended up raising almost exactly the same alerts (see Results). The tree ensembles found nothing beyond the two thresholds and the missing-temperature pattern. This supports the EDA: the sensor signal is simple, and model complexity cannot add information that is not in the data.
 
 ## Hyperparameter Tuning
 
@@ -228,8 +236,8 @@ All tuning uses the training set only. The test set is not touched until evaluat
 
 Hyperparameter search
 - `RandomizedSearchCV` with 5-fold `StratifiedKFold` cross-validation, scored on F1.
-- Randomised search was chosen over grid search because it tries a fixed number of random combinations (20 per model), which is much faster on 80,000 training rows while still covering the whole search space. When a search space has fewer than 20 combinations, all of them are tried.
-- Stratified folds keep the 80/20 class ratio in every fold, so no fold has too few maintenance cases to score fairly.
+- Randomised search tries a fixed number of random combinations (20 per model), which is much faster than a full grid on 80,000 training rows while still covering the search space.
+- Stratified folds keep the 80/20 class ratio in every fold, so every fold has enough maintenance cases to score fairly.
 - The search spaces are set in `src/config/config.yaml`:
 
 | Model | Hyperparameters searched |
@@ -239,10 +247,22 @@ Hyperparameter search
 | Histogram Gradient Boosting | `learning_rate`, `max_iter`, `max_leaf_nodes`, `max_depth`, `min_samples_leaf`, `l2_regularization` |
 
 Decision-threshold tuning
-- A classifier outputs a probability, and by default a reading is flagged when the probability is at least 0.5. That default is not necessarily the best cut-off for an imbalanced problem.
-- After the search, each model's threshold is tuned on out-of-fold probabilities: every training row is scored by a model that did not see it, so the threshold is not chosen on over-confident predictions.
-- Thresholds from 0.05 to 0.95 are tried, and the one with the highest F2 is kept.
-- Any threshold with precision below 0.8 (`threshold.min_precision`) is rejected. Without this floor, the search lowered the threshold until the model flagged about 60% of all readings, which would not be a usable alert system.
+- A classifier outputs a probability, and by default a reading is flagged when it is at least 0.5. On imbalanced data, 0.5 is not necessarily the best cut-off.
+- Each model's threshold is tuned on out-of-fold probabilities: every training row is scored by a model that did not see it, so the threshold is not chosen on over-confident predictions.
+- Thresholds from 0.05 to 0.95 are tried, and the one with the highest F2 (`threshold.beta: 2`) is kept, as long as its precision is at least 0.45 (`threshold.min_precision`).
+
+How we chose the precision floor
+- We compared floors from 0.20 to 0.80 (see "Why Recall Is Limited" for what each one flags):
+
+| Precision floor | Recall | Precision | Share of readings flagged |
+|---|---|---|---|
+| 0.80 | about 0.41 | 0.85–1.00 | about 9% |
+| **0.45 (chosen)** | **about 0.53** | **about 0.47** | **about 22%** |
+| 0.30–0.35 | 0.56–0.63 | 0.32–0.39 | 28–38% |
+| 0.20 | 0.92–0.98 | about 0.20 | 86–97% |
+
+- 0.45 is the lowest floor where the extra alerts still carry real signal. Below it, the extra alerts are no better than picking readings at random.
+- We also tried `beta` values of 2, 2.5 and 3. They produced the same alerts, so the precision floor, not beta, is what controls the trade-off.
 
 Model selection
 - The model with the highest test-set F2 at its tuned threshold is selected.
@@ -250,36 +270,58 @@ Model selection
 
 ## Results
 
-Results on the 20,000-row test set (3,939 maintenance cases), from a full run with tuning on 29 Nov 2026, seed 42, inside Docker. Each model is shown at its tuned threshold.
+Results on the 20,000-row test set (3,939 maintenance cases), with tuning, seed 42, inside Docker, using `min_precision: 0.45`. The threshold each model picks is not shown, because each model gives only a few distinct probability values, so a range of thresholds produces exactly the same alerts. The alerts themselves are what matter.
 
-| Model | Threshold | Recall | Precision | F1 | F2 | PR-AUC | ROC-AUC | Training time |
-|---|---|---|---|---|---|---|---|---|
-| Logistic Regression | 0.47 | 0.412 | 0.875 | 0.560 | 0.461 | 0.610 | 0.720 | 65 s |
-| **Random Forest (selected)** | 0.46 | 0.408 | 0.928 | 0.567 | 0.459 | 0.611 | 0.724 | 381 s |
-| Histogram Gradient Boosting | 0.48 | 0.400 | 1.000 | 0.571 | 0.454 | 0.553 | 0.720 | 61 s |
+| Model | Recall | Precision | F1 | F2 | PR-AUC | ROC-AUC | Training time |
+|---|---|---|---|---|---|---|---|
+| Logistic Regression | 0.526 | 0.472 | 0.497 | 0.514 | 0.610 | 0.720 | about 40 s |
+| **Random Forest (selected)** | 0.527 | 0.468 | 0.496 | 0.514 | 0.611 | 0.724 | about 285 s |
+| Histogram Gradient Boosting | 0.526 | 0.472 | 0.497 | 0.514 | 0.553 | 0.720 | about 48 s |
 
-Confusion matrices at the tuned thresholds:
-
-| Model | Caught (TP) | Missed (FN) | False alarms (FP) | Correctly not flagged (TN) |
-|---|---|---|---|---|
-| Logistic Regression | 1,624 | 2,315 | 233 | 15,828 |
-| Random Forest | 1,607 | 2,332 | 125 | 15,936 |
-| Histogram Gradient Boosting | 1,575 | 2,364 | 0 | 16,061 |
+For Logistic Regression and Histogram Gradient Boosting, the alerts are identical: 2,071 cases caught, 1,868 missed, 2,317 false alarms and 13,744 readings correctly not flagged. Random Forest differs by only a few readings.
 
 ### Why Random Forest was selected
 
-Logistic Regression has the highest F2 (0.4610), but Random Forest is within the 0.005 tie tolerance (0.4595). The two are treated as tied, and the tie is broken by PR-AUC, where Random Forest is slightly higher (0.611 against 0.610). Histogram Gradient Boosting (0.4544) is outside the tolerance.
+All three models score the same F2 (0.514), so they are tied. The tie is broken by PR-AUC, where Random Forest is slightly higher (0.611 against 0.610 and 0.553). The margin is too small to call Random Forest better. In practice, Logistic Regression would be a reasonable choice too: it gives the same alerts, trains about seven times faster and is easier to explain.
 
-The differences between the three models are very small. Random Forest raises about half as many false alarms as Logistic Regression (125 against 233) while catching almost as many cases (1,607 against 1,624), which suits an alert system that the maintenance team needs to trust. Its drawback is training time: about six times slower than the other two models.
+### What the models learned
 
-### Key observations
+The alerts fall into two groups:
 
-- **All three models catch about 40% of maintenance cases, with high precision.** This matches the EDA (finding 8): only about 41–45% of maintenance cases are visible in the sensor readings, as overheating above 90 °C or vibration above 80 mm/s. The remaining cases are machines that had already failed or had low remaining life, which the sensors cannot show at that moment. This is a limit of the data, not of the models.
-- **The models learned the two EDA rules.** At the default 0.5 threshold, Logistic Regression and Histogram Gradient Boosting give identical predictions: 1,575 cases caught and 0 false alarms. These 1,575 cases are the readings above the temperature or vibration threshold. Tuning the threshold slightly lower lets Logistic Regression and Random Forest catch a few more cases, at the cost of some false alarms.
-- **A simple model is nearly as good as the tree ensembles.** The signal in the sensors is essentially two thresholds. Once those are given to Logistic Regression as the engineered flags, a more complex model has little extra to learn.
-- **Temperature and vibration are the only important features.** Permutation importance (`reports/feature_importance.csv`) is about 0.3 for temperature and about 0.1 for vibration, and about zero for humidity, pressure and energy consumption, as the EDA predicted. Logistic Regression gives its two largest coefficients to `temp_over_90` and `vib_over_80`, while the L1 penalty shrinks the uninformative sensors close to zero.
-- **Accuracy is misleading here.** The models reach 87–88% accuracy, only 7–8 points above the 80% a model would get by never predicting maintenance.
-- **The precision floor matters.** Earlier runs used a 0.25 floor, which pushed recall up to about 0.76 but flagged about 61% of all readings. Raising it to 0.8 keeps the alerts trustworthy.
+| Group | Share of readings | Maintenance rate | Why it is flagged |
+|---|---|---|---|
+| Temperature above 90 °C or vibration above 80 mm/s | about 8% | 100% | The two EDA thresholds (finding 5) |
+| Temperature reading missing | about 14% | about 18% | Overheating cannot be ruled out without a temperature reading |
+| Everything else (not flagged) | about 78% | about 12% | Readings look normal |
+
+- **The threshold group is caught perfectly.** All 1,575 test cases with temperature above 90 °C or vibration above 80 mm/s are caught with no false alarms.
+- **The missing-temperature group is a sensible extra rule.** A machine whose temperature sensor gave no reading might be overheating, so the 0.45 floor flags it. About one in six of these readings needs maintenance, which costs about five inspections for each extra machine caught.
+- **Temperature and vibration are the only important features.** Permutation importance is about 0.3 for temperature, about 0.1 for vibration and about zero for humidity, pressure and energy consumption, as the EDA predicted.
+- **Accuracy is misleading.** Accuracy alone would rank the high-precision, low-recall setting best, even though it misses most failures.
+
+## Why Recall Is Limited: Maintenance Cases with Normal Sensor Readings
+
+The models catch about half of the maintenance cases. The other half are not missed because of the models: their sensor readings look exactly like readings from healthy machines.
+
+**What the data shows:**
+- **59% of maintenance cases have normal temperature and vibration** (11,708 of 19,697 readings). Their average temperature (73.6 °C), vibration (49.2 mm/s), humidity, pressure and energy consumption are the same as readings that do not need maintenance, to within a fraction of a unit.
+- **The label comes from fields that are not sensor readings.** `maintenance_required` is 1 whenever `machine_status = 2` (failure), `anomaly_flag = 1` or `predicted_remaining_life < 20` (EDA finding 7). 79% of the normal-looking maintenance cases are machines already in failure status. These fields leak the answer, so they are excluded from the model.
+- **The recorded failures do not show up in the sensors.** Readings labelled "Overheating" have the same average temperature as normal readings (74.8 °C against 75.0 °C), and only 5.5% of them are above 90 °C. Readings labelled "Vibration Issue" have normal vibration. Machines in failure status have the same sensor values as running machines.
+
+So for most maintenance cases the dataset gives no sign in the sensors at that moment. A model can only learn from the information it has, and lowering the threshold to catch these readings just flags healthy-looking machines at random: the extra alerts are right only about 12–18% of the time, close to the 12.7% maintenance rate of all normal-looking readings.
+
+This is why we stop at a precision floor of 0.45 instead of trying to catch every case. Catching about 92–98% of cases is possible, but only by flagging 86–97% of all readings, which would mean inspecting almost every machine every time.
+
+## How the Results Could Be Improved
+
+The main limit is the information in the data, so the most useful improvements add information rather than change the model:
+
+- **Collect sensor history.** Each reading is currently judged on its own, and the EDA found consecutive readings to be independent. Real failures often build up gradually, so trends such as rising temperature over the last hour could warn earlier, if the data had them.
+- **Add sensors that match the failure types.** Electrical faults and pressure drops do not show up in the current readings. Current, voltage or more precise pressure sensors might reveal them.
+- **Use the maintenance logs.** `predicted_remaining_life` and `machine_status` are excluded because they leak the label in this dataset. If the company can provide the readings that came *before* a failure, a model could learn the early warning signs instead of the failure itself.
+- **Fix the missing temperature readings.** 14% of readings have no temperature. Fixing the sensor or logging would remove the uncertain group, so fewer false alarms would be needed.
+- **Tune for the threshold that is actually used.** The search is scored on F1 at threshold 0.5, so every candidate scores about the same (0.5785) and the search cannot tell them apart. A threshold-independent score such as PR-AUC (`tuning.scoring: average_precision`) may pick better hyperparameters.
+- **Agree real costs with the company.** The 0.45 floor assumes a missed failure costs about five times an inspection. With real costs, the floor in `config.yaml` can be set to match.
 
 ## Coding Helper Agent (Hermes)
 
