@@ -23,3 +23,25 @@ services:
       - pipeline
     volumes:
       - ./saved_model:/app/saved_model
+
+  # Coding helper: Hermes Agent with the same Python and libraries as the pipeline.
+  # The whole project folder is linked in (not copied), so the agent reads and
+  # edits your real files and can test them with `bash run.sh`.
+  #   docker compose run --rm --build agent
+  # Needs a .env file next to this one with OPENROUTER_API_KEY=... (see .env.example).
+  # `profiles` keeps this out of a plain `docker compose up`.
+  agent:
+    build:
+      context: .
+      target: agent
+    profiles:
+      - agent
+    volumes:
+      - .:/workspace
+    env_file:
+      - path: .env
+        required: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # lets the container reach Ollama on your computer
+    stdin_open: true                          # interactive chat in the terminal
+    tty: true

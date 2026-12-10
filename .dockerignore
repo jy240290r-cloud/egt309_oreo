@@ -13,3 +13,5 @@ __pycache__/
 *.sqlite
 saved_model/*.joblib
 saved_model/reports/
+# Secrets: never build API keys into an image
+.env

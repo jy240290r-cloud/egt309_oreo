@@ -20,7 +20,10 @@
 | `src/trainer.py` | Cassandra Violette | Hyperparameter search, threshold tuning, saving models |
 | `src/evaluation.py` | Cassandra Violette (original); Yanoria Jhino (alert rate, baseline row, importance chart) | Test-set metrics, feature importance, plots, model selection |
 | `src/main.py` | Cassandra Violette | Command-line entry point that runs the whole pipeline |
-| `Dockerfile`, `docker-compose.yml`, `.dockerignore` | Yanoria Jhino | Docker images for the development environment (Jupyter) and for running the pipeline |
+| `Dockerfile`, `docker-compose.yml`, `.dockerignore` | Yanoria Jhino (dev and pipeline); Cassandra Violette (agent stage and service, `.env` handling) | Docker images for the development environment (Jupyter), running the pipeline and the coding helper |
+| `run.sh`, `.gitattributes`, `.vscode/` | Cassandra Violette | Runs the pipeline with a Python that has the project's packages; keeps shell scripts on Linux line endings; Git Bash terminal and run tasks in VS Code |
+| `AGENTS.md`, `.hermes/skills/` | Cassandra Violette | Project context and the `/debug-pipeline` and `/add-model` skills for the Hermes coding helper |
+| `agent/`, `.env.example` | Cassandra Violette | Coding helper setup guide, model settings, local Ollama model, agent container start-up script |
 
 ## Project Structure
 
@@ -38,9 +41,13 @@ egt309_oreo/
 │   ├── evaluation.py                # metrics, importance, plots, selection
 │   └── main.py                      # runs the pipeline
 ├── saved_model/                     # trained models and reports (generated, not committed)
-├── Dockerfile                       # two images: dev (Jupyter) and pipeline
-├── docker-compose.yml               # services: dev, pipeline
-├── .dockerignore                    # files kept out of the pipeline image
+├── AGENTS.md                        # project context for the coding helper agent
+├── .hermes/skills/                  # agent skills: /debug-pipeline, /add-model
+├── agent/                           # agent setup guide, model settings, container start-up
+├── Dockerfile                       # three images: dev (Jupyter), pipeline, agent
+├── docker-compose.yml               # services: dev, pipeline, agent
+├── .dockerignore                    # files kept out of the images
+├── .env.example                     # template for your own .env (API key, never committed)
 ├── requirements.txt
 └── run.sh                           # runs the pipeline with the default config
 ```
@@ -51,12 +58,15 @@ Do not add an `__init__.py` file inside `src/config/`. Python would then import 
 
 ### Option 1: Docker (recommended)
 
-Install Docker Desktop and make sure it is running. The `Dockerfile` builds two images from the same Python 3.11 base, so development and the pipeline use identical libraries:
+Install Docker Desktop and make sure it is running. The `Dockerfile` builds three images from the same Python 3.11 base, so development, the pipeline and the coding helper use identical libraries:
 
 | Service | Purpose | Command |
 |---|---|---|
 | `dev` | Development environment: Jupyter Lab, with the project folder linked in | `docker compose up --build` |
 | `pipeline` | Runs the whole pipeline: ingestion, preprocessing, training, evaluation | `docker compose run --rm --build pipeline` |
+| `agent` | Coding helper (Hermes Agent), with the project folder linked in | `docker compose run --rm --build agent` |
+
+`pipeline` and `agent` are kept out of a plain `docker compose up`, which starts only `dev`. Each `docker compose run` starts its own container, so the pipeline and the agent can run at the same time in two terminals. See "Coding Helper Agent" below for the agent.
 
 **Development environment.** Run `docker compose up --build`, then open the `http://127.0.0.1:8888/lab?token=...` link printed in the terminal. The project folder is linked into the container, so changes are saved to your own files. Stop it with `Ctrl+C`, then `docker compose down`.
 
@@ -327,8 +337,33 @@ The main limit is the information in the data, so the most useful improvements a
 
 ## Coding Helper Agent (Hermes)
 
-The repo is set up for Hermes Agent as a coding and debugging helper. Hermes reads
-`AGENTS.md` for project context and provides two project skills: `/debug-pipeline`
-and `/add-model`. Default model: `nvidia/nemotron-3-ultra-550b-a55b:free` via
-OpenRouter (each user needs their own free key), with a local Ollama option.
-Setup and usage: see `agent/README.md`.
+The project includes a coding and debugging helper built on [Hermes Agent](https://hermes-agent.nousresearch.com/docs) (open source, MIT). It reads the project, runs the pipeline, finds the cause of errors and proposes fixes, asking before risky commands. Full setup and usage: `agent/README.md`.
+
+### What it does
+1. **Debugger:** `/debug-pipeline` reproduces an error with a fast run, finds the root cause, makes the smallest fix and re-runs to prove it.
+2. **Coding assistant:** `/add-model` adds a new model the same way as the existing three (`BaseModel` subclass, registry entry, config block), then tests it.
+3. **Code explainer:** explains any file or function in plain words.
+4. **Pipeline runner:** runs the pipeline through `bash run.sh` and explains the results.
+
+### How it is set up for this project
+- **`AGENTS.md`** is loaded automatically at the start of every session. It gives the agent the project layout, the fast test command (`bash run.sh --models logistic_regression --no-tune`, about 10–20 s), our rules (never use the leaky derived columns, keep settings in `config.yaml`, use the test set once, explain before editing) and the problems we already hit.
+- **`.hermes/skills/`** holds the two project skills. Run `hermes skills trust` once in the project folder so they load.
+- **Model:** `nvidia/nemotron-3-ultra-550b-a55b:free` on OpenRouter. It runs on the provider's servers, so it works on laptops without a GPU. Each person uses their own free OpenRouter key.
+- **Local fallback:** a local Ollama model (`egt309-coder`, built from `agent/ollama/Modelfile`) can be added with `hermes fallback add`, so Hermes switches to it when OpenRouter is unavailable.
+- **Safety:** approvals are set to manual (`hermes config set approvals.mode manual`), so the agent asks before risky commands such as installing packages or deleting files. API keys are never stored in the repo.
+
+### Running it
+**On your computer:** install Hermes, run `hermes setup` (choose OpenRouter, paste your key), set the model with `hermes model`, then run `hermes skills trust` and `hermes` in the project folder. Step-by-step instructions are in `agent/README.md`.
+
+**In Docker:**
+1. Copy `.env.example` to `.env` in the project folder and put your key in it: `OPENROUTER_API_KEY=sk-or-...`. `.env` is ignored by git and by Docker builds, so the key is never committed or built into an image.
+2. Run `docker compose run --rm --build agent`. The first build takes several minutes, because the official Hermes installer downloads its own Python and tools (Hermes cannot be installed with pip).
+3. The `agent` image is built from the same base as the pipeline, so the agent tests code with exactly the pipeline's Python and libraries. The project folder is linked in, so its fixes are saved to your files.
+
+Each container start applies the project's settings from `agent/hermes-config.docker.yaml`, so a model changed during a chat resets on the next start.
+
+### What we learned from testing it
+- **It works best through `run.sh`.** At first the agent ran `python` directly, which was its own Python without our libraries, and tried to install them without asking. We added a "Which Python to use" rule to `AGENTS.md` and switched approvals to manual; after that it ran the pipeline cleanly.
+- **Free models have limits.** Each step of the agent (read a file, run a command) is a separate request, so the free daily limit on OpenRouter can run out after an afternoon of use. Adding credit raises the limit; `qwen/qwen3-coder:free` was also removed during the project, which is why the default model changed.
+- **The local model is for explanations only.** The 8B local model takes about 20 s per step on a laptop CPU and could not produce the tool calls Hermes needs, so it cannot run commands. Agentic debugging needs the hosted model.
+- **A person stays in charge.** The agent proposes changes; a team member reviews every change before it is committed.
