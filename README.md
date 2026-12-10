@@ -235,7 +235,7 @@ We trained three models that handle these properties in different ways, from a s
 
 ### 3. Histogram Gradient Boosting
 - **Why it suits the data:** also tree-based, so it learns the same thresholds as the forest. It builds trees one after another, each correcting the readings the previous trees got wrong, which often finds weak patterns that a forest misses. It is the strongest test of whether there is any signal beyond the two thresholds.
-- **Fast on 100,000 rows:** it groups each feature into bins before splitting, so it trains in a fraction of the forest's time.
+- **Fast on 80,000 training rows:** it groups each feature into bins before splitting, so it trains in a fraction of the forest's time.
 - It has no built-in feature importance, so permutation importance is used for it.
 
 **What the comparison showed:** all three models ended up raising almost exactly the same alerts (see Results). The tree ensembles found nothing beyond the two thresholds and the missing-temperature pattern. This supports the EDA: the sensor signal is simple, and model complexity cannot add information that is not in the data.
@@ -292,7 +292,33 @@ For Logistic Regression and Histogram Gradient Boosting, the alerts are identica
 
 ### Why Random Forest was selected
 
-All three models score the same F2 (0.514), so they are tied. The tie is broken by PR-AUC, where Random Forest is slightly higher (0.611 against 0.610 and 0.553). The margin is too small to call Random Forest better. In practice, Logistic Regression would be a reasonable choice too: it gives the same alerts, trains about seven times faster and is easier to explain.
+**Why the three models tie.** All three score the same F2 (0.514) because they all learned the same rules from the data: the two EDA thresholds (temperature above 90 °C, vibration above 80 mm/s, finding 5) and the missing-temperature group (finding 2). Humidity, pressure and energy consumption carry no signal (finding 6), and the EDA found no time or machine patterns, so there is nothing extra for a more complex model to find. F2 alone cannot separate them.
+
+**Why PR-AUC breaks the tie.** PR-AUC scores how well a model ranks readings across every threshold, not just at the one it picked. This matters for imbalanced data (finding 1), and it shows how much room the maintenance team would have if they later moved the threshold. Random Forest scores 0.611, Logistic Regression 0.610 and Histogram Gradient Boosting 0.553. The tuned boosting model gives only about three distinct probability values, so it cannot rank readings finely and its PR-AUC is lower. The forest averages many trees, so its probabilities are smoother and its ranking is slightly better.
+
+**Why Random Forest suits this data:**
+- **It learns the thresholds itself.** Trees split on "value > cut-off" rules, which is exactly the shape of finding 5. The forest does not depend on the engineered flags `temp_over_90` and `vib_over_80`, so it would still find the cut-offs if they moved slightly in new data. Logistic Regression only works because we gave it those flags.
+- **It is not affected by the outliers we kept.** The extreme temperatures are the overheating cases (finding 4), so we did not remove them. A split only checks which side of the cut-off a reading falls on, so extreme values do not distort the model.
+- **It handles the imputed temperatures.** 14% of temperatures are missing and were filled with the training median (finding 2). A tree can split on `temperature_missing` directly and treat those rows as their own group, which is where the extra recall above 40% comes from.
+- **It would find interactions if they existed.** If a combination of sensors mattered, the forest could learn it where Logistic Regression could not. It found none, which confirms the EDA finding that each sensor acts on its own.
+
+**Limitations of the choice.** The margin over Logistic Regression is very small (0.001 PR-AUC), and both raise almost the same alerts. Random Forest is also the slowest to train (about 285 s against about 40 s). If speed or explainability mattered more, Logistic Regression would be a reasonable choice too. We keep Random Forest because it reaches the same recall without depending on hand-made flags and ranks readings slightly better.
+
+### How good are these results?
+
+Recall of 0.527 and precision of 0.468 look modest, but they are strong for this data:
+
+| Comparison | Recall | Precision | PR-AUC |
+|---|---|---|---|
+| Never alert (`always_no_maintenance`) | 0.000 | n/a | n/a |
+| Random alerts on the same 22% of readings | about 0.22 | about 0.20 | 0.197 |
+| **Random Forest (selected)** | **0.527** | **0.468** | **0.611** |
+
+- **Much better than chance.** Flagging the same number of readings at random would catch only about 22% of cases, and only about 20% of alerts would be real. Our model catches about 2.4 times as many cases, and its alerts are right about 2.4 times as often. Its PR-AUC is about three times the random baseline of 0.197 (the maintenance rate).
+- **Close to what the sensors allow.** Only about 40% of test maintenance cases (1,575 of 3,939) show any sign in the sensors. The model catches all of them with no false alarms. It also flags readings with a missing temperature, which adds about 500 more cases and brings recall to about 53%.
+- **The rest cannot be caught usefully.** The remaining cases look like healthy readings, so catching more of them means flagging healthy machines at random (see "Why Recall Is Limited").
+
+So the limit comes from the data, not the model. The model catches almost everything the sensors can show.
 
 ### What the models learned
 
