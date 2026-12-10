@@ -20,6 +20,31 @@ COPY . .
 #   docker compose run --rm pipeline --no-tune
 ENTRYPOINT ["bash", "run.sh"]
 
+# ---- Agent: Hermes Agent coding helper ----------------------------------------
+# Same Python and libraries as the pipeline, so the agent tests code exactly as
+# the pipeline runs it. The project folder is linked in at /workspace at run time
+# (see docker-compose.yml), so no project code is copied here.
+#   docker compose run --rm --build agent
+FROM base AS agent
+# git: Hermes needs it for the repo; curl/xz-utils: the installer's downloads.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git curl ca-certificates xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+# Hermes cannot be installed with pip; its official installer brings its own
+# Python 3.14 and tools, separate from the project's Python 3.11.
+ARG HERMES_CHANNEL=stable
+ENV HERMES_HOME=/root/.hermes
+RUN curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o /tmp/install.sh \
+    && bash /tmp/install.sh --non-interactive --skip-browser --skip-computer-use \
+        --channel "${HERMES_CHANNEL}" --dir /opt/hermes-agent \
+    && rm /tmp/install.sh
+ENV PATH="/root/.local/bin:${PATH}"
+WORKDIR /workspace
+# The start-up script lives in the linked project folder (agent/ is not copied
+# into images, see .dockerignore).
+ENTRYPOINT ["bash", "/workspace/agent/entrypoint.sh"]
+CMD ["hermes"]
+
 # ---- Dev: Jupyter Lab (last stage, so a plain `docker build .` gives this) ----
 FROM base AS dev
 EXPOSE 8888

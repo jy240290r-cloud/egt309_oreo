@@ -1,0 +1,27 @@
+# Hermes settings inside the agent container. agent/entrypoint.sh copies this
+# into the container at every start, so changes made in a chat (e.g. /model)
+# last only for that session: edit this file to change the defaults.
+
+# Default model: free, hosted on OpenRouter. The key comes from OPENROUTER_API_KEY
+# in your .env file (never committed, never built into the image).
+model:
+  provider: "openrouter"
+  default: "nvidia/nemotron-3-ultra-550b-a55b:free"
+  base_url: "https://openrouter.ai/api/v1"
+
+# Local alternative: Ollama running on your computer, outside the container.
+# host.docker.internal is how a container reaches your computer.
+# Switch in a chat with:  /model egt309-coder --provider ollama
+providers:
+  ollama:
+    base_url: "http://host.docker.internal:11434/v1"
+
+# Ask before every risky command. Only the project folder (/workspace) is
+# shared with your computer.
+approvals:
+  mode: "manual"
+  timeout: 300
+
+terminal:
+  backend: "local"   # commands run inside this container, with the project's Python
+  timeout: 600       # enough for a --no-tune pipeline run
