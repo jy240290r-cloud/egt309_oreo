@@ -38,6 +38,7 @@ class RandomForestModel(BaseModel):
     # Trees only compare bigger/smaller, so scaling changes nothing.
     needs_scaling = False
 
+    
     def build_estimator(self) -> RandomForestClassifier:
         """Create a ``RandomForestClassifier`` with the config defaults and the config seed.
 
